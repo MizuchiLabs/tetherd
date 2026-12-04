@@ -64,6 +64,16 @@ func TestHTTPPortResolution(t *testing.T) {
 		{"scheme is kept", ports{443: 8443}, map[string]string{
 			"traefik.http.services.app.loadbalancer.server.scheme": "https",
 		}, "https://10.0.0.5:8443"},
+		{"explicit url is kept", ports{80: 8080}, map[string]string{
+			"traefik.http.services.app.loadbalancer.server.url": "https://ap.example.org:443",
+		}, "https://ap.example.org:443"},
+		{"explicit url wins over port", ports{80: 8080}, map[string]string{
+			"traefik.http.services.app.loadbalancer.server.url":  "https://ap.example.org:443",
+			"traefik.http.services.app.loadbalancer.server.port": "80",
+		}, "https://ap.example.org:443"},
+		{"explicit url needs no published port", nil, map[string]string{
+			"traefik.http.services.app.loadbalancer.server.url": "https://ap.example.org:443",
+		}, "https://ap.example.org:443"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

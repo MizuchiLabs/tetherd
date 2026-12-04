@@ -84,6 +84,7 @@ The agent keeps a heartbeat file in `/tmp`. With `read_only: true`, add `tmpfs: 
 
 - Containers with a healthcheck only get routes once they are `healthy`, same as Traefik's Docker provider.
 - References to other providers like `api@internal` or `auth@file` are passed through untouched.
+- `loadbalancer.server.url` is sent to Traefik as is, without this server's IP or port. Traefik runs on another host, so `localhost` or container names won't resolve there. Use `server.port` for your containers and set `server.url` only to point a route at an external service, e.g. `https://api.example.com`.
 - `name@docker` middleware references are rewritten to `name` when the middleware is defined by labels on this host, because Tether serves it through Traefik's HTTP provider. Middlewares that only exist in the gateway's own Docker provider keep the `@docker` suffix.
 - Any middleware defined in Tether's local file or by another agent in the same environment can be used by its plain name, e.g. `traefik.http.routers.my-app.middlewares=auth`.
 

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -319,25 +320,16 @@ func processHTTPServers(lb *dynamic.ServersLoadBalancer, t target, explicitPort 
 
 	valid := make([]dynamic.Server, 0, len(lb.Servers))
 	for _, srv := range lb.Servers {
+		if srv.URL != "" {
+			valid = append(valid, srv)
+			continue
+		}
 		mapped := t.resolvePort(srv.Port)
 		if mapped == "" {
 			continue
 		}
 
-		scheme := srv.Scheme
-		if scheme == "" {
-			switch {
-			case strings.HasPrefix(srv.URL, "https://"):
-				scheme = "https"
-			case strings.HasPrefix(srv.URL, "h2c://"):
-				scheme = "h2c"
-			default:
-				scheme = "http"
-			}
-		}
-		srv.URL = scheme + "://" + net.JoinHostPort(t.hostIP, mapped)
-		srv.Port = ""
-		srv.Scheme = ""
+		srv.URL = cmp.Or(srv.Scheme, "http") + "://" + net.JoinHostPort(t.hostIP, mapped)
 		valid = append(valid, srv)
 	}
 	lb.Servers = valid
@@ -364,7 +356,6 @@ func processTCPServers(lb *dynamic.TCPServersLoadBalancer, t target, explicitPor
 			continue
 		}
 		srv.Address = net.JoinHostPort(t.hostIP, mapped)
-		srv.Port = ""
 		valid = append(valid, srv)
 	}
 	lb.Servers = valid
@@ -391,7 +382,6 @@ func processUDPServers(lb *dynamic.UDPServersLoadBalancer, t target, explicitPor
 			continue
 		}
 		srv.Address = net.JoinHostPort(t.hostIP, mapped)
-		srv.Port = ""
 		valid = append(valid, srv)
 	}
 	lb.Servers = valid
