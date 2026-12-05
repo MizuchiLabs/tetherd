@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"net"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -19,11 +18,11 @@ import (
 
 // target is where one container's published ports are reachable from the gateway.
 type target struct {
-	hostIP      string
-	defaultPort string
-	portMap     map[string]string // private -> public
-	hostMode    bool
-	labels      map[string]string
+	hostIP       string
+	defaultPorts map[string]string // lowest public port per protocol, "udp" -> "1053"
+	portMap      map[string]string // private "53/udp" -> public "1053"
+	hostMode     bool
+	labels       map[string]string
 }
 
 // BuildTraefikConfig parses labels into a Traefik dynamic config and returns it as JSON.
@@ -50,13 +49,13 @@ func BuildTraefikConfig(containers []container.Summary, hostIP string) ([]byte, 
 			continue
 		}
 
-		defaultPort, portMap := extractContainerPorts(c)
+		defaultPorts, portMap := extractContainerPorts(c)
 		t := target{
-			hostIP:      hostIP,
-			defaultPort: defaultPort,
-			portMap:     portMap,
-			hostMode:    c.HostConfig.NetworkMode == "host",
-			labels:      c.Labels,
+			hostIP:       hostIP,
+			defaultPorts: defaultPorts,
+			portMap:      portMap,
+			hostMode:     c.HostConfig.NetworkMode == "host",
+			labels:       c.Labels,
 		}
 		addHTTP(root, dyn.HTTP, t)
 		addTCP(root, dyn.TCP, t)
@@ -254,26 +253,24 @@ func localizeRefs[V any](refs []string, defined map[string]V) {
 	}
 }
 
-func extractContainerPorts(c container.Summary) (string, map[string]string) {
+func extractContainerPorts(c container.Summary) (map[string]string, map[string]string) {
 	portMap := make(map[string]string)
-	var publicPorts []int
-
+	lowest := make(map[string]uint16)
 	for _, p := range c.Ports {
-		if p.PublicPort != 0 {
-			pub := strconv.Itoa(int(p.PublicPort))
-			priv := strconv.Itoa(int(p.PrivatePort))
-			portMap[priv] = pub
-			publicPorts = append(publicPorts, int(p.PublicPort))
+		if p.PublicPort == 0 {
+			continue
+		}
+		portMap[strconv.Itoa(int(p.PrivatePort))+"/"+p.Type] = strconv.Itoa(int(p.PublicPort))
+		if cur := lowest[p.Type]; cur == 0 || p.PublicPort < cur {
+			lowest[p.Type] = p.PublicPort
 		}
 	}
 
-	defaultPort := ""
-	if len(publicPorts) > 0 {
-		slices.Sort(publicPorts)
-		defaultPort = strconv.Itoa(publicPorts[0])
+	defaultPorts := make(map[string]string, len(lowest))
+	for proto, port := range lowest {
+		defaultPorts[proto] = strconv.Itoa(int(port))
 	}
-
-	return defaultPort, portMap
+	return defaultPorts, portMap
 }
 
 // servicePort returns the port label for a service, matched case insensitively like traefik does.
@@ -290,8 +287,8 @@ func (t target) servicePort(protocol, service string) string {
 // resolvePort decides which port to use for a server given the container's
 // published ports. Falls back to the declared port when it is already public,
 // when the container runs in host mode, or when there is nothing to fall back to.
-func (t target) resolvePort(port string) string {
-	if mapped := t.portMap[port]; mapped != "" {
+func (t target) resolvePort(proto, port string) string {
+	if mapped := t.portMap[port+"/"+proto]; mapped != "" {
 		return mapped
 	}
 	for _, pub := range t.portMap {
@@ -299,18 +296,18 @@ func (t target) resolvePort(port string) string {
 			return port
 		}
 	}
-	if port != "" && (t.hostMode || t.defaultPort == "") {
+	if port != "" && (t.hostMode || t.defaultPorts[proto] == "") {
 		return port
 	}
-	return t.defaultPort
+	return t.defaultPorts[proto]
 }
 
 func processHTTPServers(lb *dynamic.ServersLoadBalancer, t target, explicitPort string) {
 	switch {
 	case len(lb.Servers) == 0 && explicitPort != "":
 		lb.Servers = []dynamic.Server{{Port: explicitPort}}
-	case len(lb.Servers) == 0 && t.defaultPort != "":
-		lb.Servers = []dynamic.Server{{URL: "http://" + net.JoinHostPort(t.hostIP, t.defaultPort)}}
+	case len(lb.Servers) == 0 && t.defaultPorts["tcp"] != "":
+		lb.Servers = []dynamic.Server{{URL: "http://" + net.JoinHostPort(t.hostIP, t.defaultPorts["tcp"])}}
 		return
 	case len(lb.Servers) == 0:
 		return
@@ -324,7 +321,7 @@ func processHTTPServers(lb *dynamic.ServersLoadBalancer, t target, explicitPort 
 			valid = append(valid, srv)
 			continue
 		}
-		mapped := t.resolvePort(srv.Port)
+		mapped := t.resolvePort("tcp", srv.Port)
 		if mapped == "" {
 			continue
 		}
@@ -340,8 +337,8 @@ func processTCPServers(lb *dynamic.TCPServersLoadBalancer, t target, explicitPor
 	switch {
 	case len(lb.Servers) == 0 && explicitPort != "":
 		lb.Servers = []dynamic.TCPServer{{Port: explicitPort}}
-	case len(lb.Servers) == 0 && t.defaultPort != "":
-		lb.Servers = []dynamic.TCPServer{{Address: net.JoinHostPort(t.hostIP, t.defaultPort)}}
+	case len(lb.Servers) == 0 && t.defaultPorts["tcp"] != "":
+		lb.Servers = []dynamic.TCPServer{{Address: net.JoinHostPort(t.hostIP, t.defaultPorts["tcp"])}}
 		return
 	case len(lb.Servers) == 0:
 		return
@@ -351,7 +348,7 @@ func processTCPServers(lb *dynamic.TCPServersLoadBalancer, t target, explicitPor
 
 	valid := make([]dynamic.TCPServer, 0, len(lb.Servers))
 	for _, srv := range lb.Servers {
-		mapped := t.resolvePort(srv.Port)
+		mapped := t.resolvePort("tcp", srv.Port)
 		if mapped == "" {
 			continue
 		}
@@ -366,8 +363,8 @@ func processUDPServers(lb *dynamic.UDPServersLoadBalancer, t target, explicitPor
 	switch {
 	case len(lb.Servers) == 0 && explicitPort != "":
 		lb.Servers = []dynamic.UDPServer{{Port: explicitPort}}
-	case len(lb.Servers) == 0 && t.defaultPort != "":
-		lb.Servers = []dynamic.UDPServer{{Address: net.JoinHostPort(t.hostIP, t.defaultPort)}}
+	case len(lb.Servers) == 0 && t.defaultPorts["udp"] != "":
+		lb.Servers = []dynamic.UDPServer{{Address: net.JoinHostPort(t.hostIP, t.defaultPorts["udp"])}}
 		return
 	case len(lb.Servers) == 0:
 		return
@@ -377,7 +374,7 @@ func processUDPServers(lb *dynamic.UDPServersLoadBalancer, t target, explicitPor
 
 	valid := make([]dynamic.UDPServer, 0, len(lb.Servers))
 	for _, srv := range lb.Servers {
-		mapped := t.resolvePort(srv.Port)
+		mapped := t.resolvePort("udp", srv.Port)
 		if mapped == "" {
 			continue
 		}

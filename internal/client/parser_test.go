@@ -123,16 +123,49 @@ func TestRouterWithoutReachablePortIsDropped(t *testing.T) {
 
 func TestTCPAndUDP(t *testing.T) {
 	t.Parallel()
-	cfg := build(t, newContainer("db", ports{5432: 15432, 53: 1053}, map[string]string{
+	c := newContainer("db", ports{5432: 15432}, map[string]string{
 		"traefik.tcp.routers.db.rule":                       "HostSNI(`*`)",
 		"traefik.tcp.services.db.loadbalancer.server.port":  "5432",
 		"traefik.udp.routers.dns.entrypoints":               "dns",
 		"traefik.udp.services.dns.loadbalancer.server.port": "53",
-	}))
+	})
+	c.Ports = append(c.Ports, container.PortSummary{PrivatePort: 53, PublicPort: 1053, Type: "udp"})
+	cfg := build(t, c)
 	require.NotNil(t, cfg.TCP)
 	assert.Equal(t, "10.0.0.5:15432", cfg.TCP.Services["db"].LoadBalancer.Servers[0].Address)
 	require.NotNil(t, cfg.UDP)
 	assert.Equal(t, "10.0.0.5:1053", cfg.UDP.Services["dns"].LoadBalancer.Servers[0].Address)
+}
+
+func TestSamePrivatePortOverTCPAndUDP(t *testing.T) {
+	t.Parallel()
+	c := newContainer("dns", ports{53: 1053}, map[string]string{
+		"traefik.tcp.routers.dnstcp.rule":                      "HostSNI(`*`)",
+		"traefik.tcp.services.dnstcp.loadbalancer.server.port": "53",
+		"traefik.udp.routers.dnsudp.entrypoints":               "dns",
+		"traefik.udp.services.dnsudp.loadbalancer.server.port": "53",
+	})
+	c.Ports = append(c.Ports, container.PortSummary{PrivatePort: 53, PublicPort: 1054, Type: "udp"})
+	cfg := build(t, c)
+	assert.Equal(t, "10.0.0.5:1053", cfg.TCP.Services["dnstcp"].LoadBalancer.Servers[0].Address)
+	assert.Equal(t, "10.0.0.5:1054", cfg.UDP.Services["dnsudp"].LoadBalancer.Servers[0].Address)
+}
+
+func TestDefaultPortMatchesProtocol(t *testing.T) {
+	t.Parallel()
+	web := newContainer("web", ports{80: 1000}, map[string]string{
+		"traefik.http.routers.web.rule": "Host(`web.local`)",
+	})
+	web.Ports = append(web.Ports, container.PortSummary{PrivatePort: 53, PublicPort: 900, Type: "udp"})
+	dns := newContainer("dns", ports{53: 800}, map[string]string{
+		"traefik.udp.routers.dns.entrypoints": "dns",
+	})
+	dns.Ports = append(dns.Ports, container.PortSummary{PrivatePort: 53, PublicPort: 1054, Type: "udp"})
+
+	cfg := build(t, web, dns)
+	assert.Equal(t, "http://10.0.0.5:1000", serverURL(t, cfg, "web"), "http never falls back to a udp port")
+	assert.Equal(t, "10.0.0.5:1054", cfg.UDP.Services["dns"].LoadBalancer.Servers[0].Address,
+		"udp never falls back to a tcp port")
 }
 
 func TestUnhealthyContainersAreSkipped(t *testing.T) {
