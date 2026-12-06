@@ -291,8 +291,8 @@ func (t target) resolvePort(proto, port string) string {
 	if mapped := t.portMap[port+"/"+proto]; mapped != "" {
 		return mapped
 	}
-	for _, pub := range t.portMap {
-		if pub == port {
+	for k, pub := range t.portMap {
+		if pub == port && strings.HasSuffix(k, "/"+proto) {
 			return port
 		}
 	}
